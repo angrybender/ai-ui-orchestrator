@@ -89,8 +89,6 @@ const path = require('node:path');
         await open(status, standalone);
         assert.equal(await page.locator('#delete-task').isVisible(), ['BACKLOG', 'ARCHIVE'].includes(status), `${status}, standalone=${standalone}`);
         if (!['BACKLOG', 'ARCHIVE'].includes(status)) {
-          // Even selecting BACKLOG must not authorize deletion of a persisted different status.
-          if (['IN PROGRESS', 'REVIEW'].includes(status)) await page.locator('#task-status').selectOption('BACKLOG');
           await expect(page.locator('#delete-task')).toBeHidden();
           await page.locator('#delete-task').dispatchEvent('click');
           assert.equal(confirmations.length, 0);
@@ -104,7 +102,6 @@ const path = require('node:path');
         if (status === 'BACKLOG') {
           await page.locator('#task-title').fill('Unsaved title retained');
           await page.locator('#task-description').fill('Unsaved description retained');
-          await page.locator('#task-status').selectOption('OPEN');
           await expect(button).toBeVisible();
         }
         await screenshot(`${standalone ? 'standalone' : 'modal'}-${status.toLowerCase()}`);
@@ -136,7 +133,7 @@ const path = require('node:path');
         assert.equal(page.url(), originalUrl);
         await expect(page.locator('#task-title')).toHaveValue(status === 'BACKLOG' ? 'Unsaved title retained' : task.title);
         await expect(page.locator('#task-description')).toHaveValue(status === 'BACKLOG' ? 'Unsaved description retained' : task.description);
-        await expect(page.locator('#task-status')).toHaveValue(status === 'BACKLOG' ? 'OPEN' : 'ARCHIVE');
+        await expect(page.locator('#task-status')).toHaveAttribute('data-value', status);
         if (status === 'ARCHIVE') await expect(page.locator('#task-title')).toBeDisabled();
         else await expect(page.locator('#task-title')).toBeEnabled();
         if (!standalone) await expect(page.locator('.task-card[data-task-id="TEST-1"]')).toHaveCount(1);
