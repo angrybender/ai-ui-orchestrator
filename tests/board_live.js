@@ -90,9 +90,8 @@ const python = process.env.PYTHON || 'python3';
     await expect(column('BACKLOG').locator('.column-count')).toHaveText('0');
     // Return a queued task through both editing views and native drag and drop.
     await card(id).click();
-    await page.locator('#task-status').selectOption('BACKLOG');
+    await page.locator('#task-status button[data-status="BACKLOG"]').click();
     await screenshot('open-backlog-modal');
-    await page.locator('#save-task').click();
     await expect(page.locator('#save-task')).toBeEnabled();
     await expect(page.locator('#task-modal')).toBeVisible();
     await expect(page.locator('#delete-task')).toBeVisible();
@@ -109,12 +108,12 @@ const python = process.env.PYTHON || 'python3';
     const taskPage = await context.newPage();
     taskPage.on('pageerror', error => errors.push(error.message));
     await taskPage.goto(`${info.url}/tasks/${id}`, { waitUntil: 'domcontentloaded' });
-    await taskPage.locator('#task-status').selectOption('BACKLOG');
-    await taskPage.locator('#save-task').click();
+    await taskPage.locator('#task-status button[data-status="BACKLOG"]').click();
     await expect(taskPage.locator('#delete-task')).toBeVisible();
-    await expect(taskPage.locator('#task-status')).toHaveValue('BACKLOG');
+    await expect(taskPage.locator('#task-status')).toHaveAttribute('data-value', 'BACKLOG');
+    assert.equal((await api('GET', `/${id}`)).body.status, 'BACKLOG', 'Status button commits without Save');
     await taskPage.reload({ waitUntil: 'domcontentloaded' });
-    await expect(taskPage.locator('#task-status')).toHaveValue('BACKLOG');
+    await expect(taskPage.locator('#task-status')).toHaveAttribute('data-value', 'BACKLOG');
     await taskPage.setViewportSize({ width: 375, height: 900 });
     assert.equal(await taskPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (process.env.BOARD_LIVE_SCREENSHOTS === '1') {

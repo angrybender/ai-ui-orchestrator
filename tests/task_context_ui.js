@@ -62,7 +62,7 @@ const fixture = path.join(__dirname, 'board_live_server.py');
         const original = (await (await page.request.get(base + '/chat')).json()).messages;
         await page.fill('#task-title', 'Unsaved title');
         await page.fill('#chat-comment', 'Unsaved comment');
-        await page.selectOption('#task-status', 'DONE');
+        await expect(page.locator('#task-status')).toHaveAttribute('data-value', 'REVIEW');
         await expect(clear).toBeVisible(); // Saved status controls availability.
         let pending, resetRequests = 0;
         await page.route(base + '/clear-context', route => { resetRequests++; pending = route; });

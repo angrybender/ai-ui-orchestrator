@@ -258,6 +258,14 @@
     }
   }
 
+  function refresh() {
+    if (!current) return;
+    clearTimeout(timer);
+    controller?.abort();
+    pendingData = null;
+    poll(++generation);
+  }
+
   function close() {
     generation++;
     clearTimeout(timer);
@@ -287,6 +295,7 @@
       initialScrollPending = true;
       poll(generation);
     },
+    refresh,
     close
   };
   window.addEventListener("pagehide", () => { clearTimeout(timer); controller?.abort(); generation++; });

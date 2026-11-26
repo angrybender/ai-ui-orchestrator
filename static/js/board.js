@@ -164,6 +164,45 @@
       .filter(Boolean);
   }
 
+  function renderTaskActions() {
+    const deleteButton = $("#delete-task");
+    if (deleteButton) deleteButton.hidden = !editing || !["BACKLOG", "ARCHIVE"].includes(editing.status);
+    const stopButton = $("#stop-task");
+    if (stopButton) stopButton.hidden = !editing || editing.status !== "IN PROGRESS";
+    const archiveButton = $("#archive-task");
+    if (archiveButton) archiveButton.hidden = !editing || !["WAIT", "DONE"].includes(editing.status);
+    const doneButton = $("#done-task");
+    if (doneButton) doneButton.hidden = !editing || editing.status !== "REVIEW";
+  }
+
+  function renderTaskStatus() {
+    const control = $("#task-status");
+    const wrapper = $("#status-control");
+    if (!control || !wrapper) return;
+    wrapper.hidden = !editing;
+    control.dataset.value = editing ? editing.status : "";
+    if (!editing) return;
+    const currentStatus = editing.status;
+    [...statuses, "ARCHIVE"].forEach((statusValue) => {
+      let button = control.querySelector(`[data-status="${statusValue}"]`);
+      if (!button) {
+        button = document.createElement("button");
+        button.type = "button";
+        button.className = "button task-status-button";
+        button.dataset.status = statusValue;
+        button.textContent = statusValue;
+        button.addEventListener("click", () => changeTaskStatus(statusValue, button));
+        control.append(button);
+      }
+      const active = statusValue === currentStatus;
+      const available = (transitions[currentStatus] || []).includes(statusValue);
+      button.disabled = window.openTaskStatus === "ARCHIVE" || active || !available;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+      button.title = active ? `Current status: ${currentStatus}` : available ? `Move task to ${statusValue}` : `Transition from ${currentStatus} to ${statusValue} is not allowed`;
+    });
+  }
+
   function openForm(task, generatedTaskId = "") {
     const form = $("#task-form");
     if (!form) return;
@@ -188,30 +227,13 @@
     taskId.value = task ? task.task_id : (draft.task_id ?? generatedTaskId);
     title.value = task ? task.title : draft.title;
     description.value = task ? task.description : draft.description;
-    status.replaceChildren();
-    const availableStatuses = task ? [task.status].concat(transitions[task.status] || []) : ["BACKLOG"];
-    availableStatuses.forEach((statusValue) => {
-      const option = document.createElement("option");
-      option.value = statusValue;
-      option.textContent = statusValue;
-      status.append(option);
-    });
-    status.value = task ? task.status : "BACKLOG";
-    statusControl.hidden = !task;
+    renderTaskStatus();
     const archiveMode = window.openTaskStatus === "ARCHIVE";
-    const deleteButton = $("#delete-task");
-    if (deleteButton) deleteButton.hidden = !task || !["BACKLOG", "ARCHIVE"].includes(task.status);
     if (archiveMode) {
-      status.disabled = true;
       document.querySelectorAll("#task-form input, #task-form textarea, #task-form select").forEach((field) => { field.disabled = true; });
       $("#file-upload-list")?.remove();
     }
-    const stopButton = $("#stop-task");
-    if (stopButton) stopButton.hidden = !task || task.status !== "IN PROGRESS";
-    const archiveButton = $("#archive-task");
-    if (archiveButton) archiveButton.hidden = !task || !["WAIT", "DONE"].includes(task.status);
-    const doneButton = $("#done-task");
-    if (doneButton) doneButton.hidden = !task || task.status !== "REVIEW";
+    renderTaskActions();
     const cancel = $("#cancel-task");
     if (cancel) cancel.hidden = !$("#board");
     if (!archiveMode) resetFileUploads();
@@ -224,16 +246,8 @@
     if (window.taskChat) window.taskChat.open(task, (nextStatus) => {
       if (!editing || editing.status === nextStatus) return;
       editing.status = nextStatus;
-      status.replaceChildren();
-      [nextStatus].concat(transitions[nextStatus] || []).forEach((value) => {
-        const option = document.createElement("option");
-        option.value = option.textContent = value;
-        status.append(option);
-      });
-      if (doneButton) doneButton.hidden = nextStatus !== "REVIEW";
-      if (stopButton) stopButton.hidden = nextStatus !== "IN PROGRESS";
-      if (deleteButton) deleteButton.hidden = !["BACKLOG", "ARCHIVE"].includes(nextStatus);
-      if (archiveButton) archiveButton.hidden = !["WAIT", "DONE"].includes(nextStatus);
+      renderTaskStatus();
+      renderTaskActions();
     }, () => { render(); });
     title.focus();
   }
@@ -274,6 +288,43 @@
     if ($("#task-form")?.dataset.spinnerActive !== "true") closeForm();
   }
 
+  async function changeTaskStatus(destination, button) {
+    if (!editing || editing.status === destination || !(transitions[editing.status] || []).includes(destination) || button.disabled) return;
+    if (window.spinner && !window.spinner.start(button)) return;
+    const taskId = editing.task_id;
+    let moved = false;
+    try {
+      const position = tasks.filter((task) => task.status === destination).length;
+      const response = await fetch(`/api/board/tasks/${encodeURIComponent(taskId)}/move`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: destination, position })
+      });
+      if (!response.ok) return await apiError(response);
+      tasks = (await response.json()).tasks;
+      if (destination === "ARCHIVE") {
+        closeForm();
+        if (window.openTaskId) {
+          window.location.href = "/archive";
+          return;
+        }
+      } else {
+        editing = tasks.find((task) => task.task_id === taskId) || { ...editing, status: destination };
+        moved = true;
+      }
+      render();
+      window.showToast(destination === "ARCHIVE" ? "Task archived" : `Task moved to ${destination}`);
+    } catch (error) {
+      if (error.detail && typeof error.detail === "object") showErrors(error.detail, !error.reported);
+      else if (!error.reported) window.showToast(error.message || "Unable to move task", { type: "error" });
+    } finally {
+      if (window.spinner) window.spinner.stop(button);
+      renderTaskStatus();
+      renderTaskActions();
+      if (moved && window.taskChat?.refresh) window.taskChat.refresh();
+    }
+  }
+
   async function reviewTask(destination, button) {
     if (!editing || editing.status !== "REVIEW" || button.disabled) return;
     if (window.spinner && !window.spinner.start(button)) return;
@@ -294,7 +345,10 @@
       }
       window.showToast(`Task moved to ${destination}`);
     } catch (error) { if (!error.reported) window.showToast(error.message || "Unable to move task", { type: "error" }); }
-    finally { if (window.spinner) window.spinner.stop(button); }
+    finally {
+      if (window.spinner) window.spinner.stop(button);
+      renderTaskStatus();
+    }
   }
 
   async function archiveTask() {
@@ -374,8 +428,7 @@
       const taskId = $("#task-id");
       const title = $("#task-title");
       const description = $("#task-description");
-      const status = $("#task-status");
-      if (!taskId || !title || !description || !status) return;
+      if (!taskId || !title || !description) return;
       if (!editing && !/^[A-Za-z0-9_-]+$/.test(taskId.value.trim())) {
         showErrors({ task_id: taskId.value.trim() ? "Task ID may contain only letters A-Z, numbers, hyphens and underscores" : "Task ID is required" });
         return;
@@ -389,7 +442,7 @@
         data.append("title", $("#task-title").value);
         data.append("description", $("#task-description").value);
         if (editing) {
-          data.append("status", stop ? "BACKLOG" : $("#task-status").value);
+          data.append("status", stop ? "BACKLOG" : editing.status);
           data.append("remove_attachment_ids", JSON.stringify(removedAttachments));
         }
         selectedFiles.forEach((file) => data.append("files", file));
@@ -397,7 +450,7 @@
       } else {
         const payload = { title: $("#task-title").value, description: $("#task-description").value };
         if (editing) {
-          payload.status = stop ? "BACKLOG" : $("#task-status").value;
+          payload.status = stop ? "BACKLOG" : editing.status;
           payload.remove_attachment_ids = removedAttachments;
         } else {
           payload.task_id = $("#task-id").value;
@@ -416,7 +469,10 @@
       window.showToast(stop ? "Task stopped" : "Task saved");
     } catch (error) {
       if (error.detail) showErrors(error.detail, !error.reported); else if (!error.reported) window.showToast(error.message || "Unable to save task", { type: "error" });
-    } finally { if (window.spinner) window.spinner.stop(button); }
+    } finally {
+      if (window.spinner) window.spinner.stop(button);
+      renderTaskStatus();
+    }
   }
 
   async function move(task, list) {
