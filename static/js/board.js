@@ -100,6 +100,9 @@
           }
         });
         list.append(card);
+        if (title.scrollHeight > title.clientHeight) {
+          title.title = task.title;
+        }
       });
     });
   }
