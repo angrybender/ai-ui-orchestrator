@@ -28,11 +28,12 @@ def test_normalization_rejects_invalid_or_expired_metadata():
     future = time.time() + 10000
     raw = {'weekly': {'used_percent': 0, 'resets_at': future},
            '5-hours': {'used_percent': 100, 'resets_at': future},
+           'monthly': {'used_percent': 50, 'resets_at': future},
            'month-total': {'used_percent': 25, 'resets_at': future},
            'month-code': {'used_percent': 75, 'resets_at': future}}
     assert [w['used_percent'] for w in limits.normalize(raw, 'claude')] == [0, 100]
     assert [w['used_percent'] for w in limits.normalize(raw, 'kimi')] == [0, 100, 25, 75]
-    assert len(limits.normalize(raw, 'codex')) == 1
+    assert [(w['name'], w['used_percent']) for w in limits.normalize(raw, 'codex')] == [('weekly', 0), ('monthly', 50)]
     for used in [True, '5', -1, 101, float('nan'), float('inf'), None]:
         assert limits.normalize({'weekly': {'used_percent': used, 'resets_at': future}}, 'codex') == []
     for reset in [None, True, 0, 'invalid', '2028-01-01', float('inf')]:
@@ -159,20 +160,32 @@ def test_claude_credentials_stay_remote(tmp_path, monkeypatch):
     assert 'private-token' not in json.dumps(result)
 
 
-def test_codex_reads_metadata_without_model_turn(tmp_path):
+@pytest.mark.parametrize('primary,secondary,expected', [
+    ({'windowDurationMins': 300, 'usedPercent': 88, 'resetsAt': 2000000000},
+     {'windowDurationMins': 10080, 'usedPercent': 3, 'resetsAt': 2000000000},
+     {'weekly': {'used_percent': 3, 'resets_at': 2000000000}}),
+    ({'windowDurationMins': 43200, 'usedPercent': 1, 'resetsAt': 2000000000}, None,
+     {'monthly': {'used_percent': 1, 'resets_at': 2000000000}}),
+    ({'windowDurationMins': 43200, 'usedPercent': 1, 'resetsAt': 2000000000},
+     {'windowDurationMins': 10080, 'usedPercent': 3, 'resetsAt': 2000000000},
+     {'weekly': {'used_percent': 3, 'resets_at': 2000000000},
+      'monthly': {'used_percent': 1, 'resets_at': 2000000000}}),
+])
+def test_codex_reads_metadata_without_model_turn(tmp_path, primary, secondary, expected):
     executable = tmp_path / 'codex'
-    executable.write_text('''#!/usr/bin/env python3
+    script = '''#!/usr/bin/env python3
 import sys,json
 assert sys.argv[1:] == ['app-server']
 for line in sys.stdin:
  m=json.loads(line)
  if m['method']=='initialized': continue
  assert m['method'] in ['initialize','account/rateLimits/read']
- result={} if m['id']==1 else {'rateLimits':{'primary':{'windowDurationMins':300,'usedPercent':88,'resetsAt':2000000000},'secondary':{'windowDurationMins':10080,'usedPercent':3,'resetsAt':2000000000}}}
+ result={} if m['id']==1 else {'rateLimits':{'primary':__PRIMARY__,'secondary':__SECONDARY__}}
  print(json.dumps({'id':m['id'],'result':result}),flush=True)
-''')
+'''
+    executable.write_text(script.replace('__PRIMARY__', repr(primary)).replace('__SECONDARY__', repr(secondary)))
     executable.chmod(0o700)
-    assert helper.codex_limits(str(executable)) == {'weekly': {'used_percent': 3, 'resets_at': 2000000000}}
+    assert helper.codex_limits(str(executable)) == expected
 
 
 def test_claude_api_provider_has_no_subscription_limits(monkeypatch):

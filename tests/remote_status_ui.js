@@ -30,7 +30,10 @@ const path = require('node:path');
     await expect(status).toHaveAttribute('data-state', 'offline');
     await expect(status.locator('.remote-status-limits')).toHaveText('');
     assert.equal(await status.locator('.remote-status-dot').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(241, 91, 91)');
-    let data = { reachable: true, agent: 'codex', limits: [{ name: 'weekly', used_percent: 3, resets_at: '2028-11-21T08:14:35Z' }] };
+    let data = { reachable: true, agent: 'codex', limits: [
+      { name: 'weekly', used_percent: 3, resets_at: '2028-11-21T08:14:35Z' },
+      { name: 'monthly', used_percent: 1, resets_at: '2028-12-17T17:03:39Z' }
+    ] };
     let requests = 0;
     await page.route('**/api/agent/status', route => {
       requests++;
@@ -39,7 +42,7 @@ const path = require('node:path');
     await page.clock.install();
     await page.reload();
     await expect(status).toHaveAttribute('data-state', 'online');
-    await expect(status).toContainText('Codex limits remaining (reset at, UTC): weekly 97% (2028-11-21 08:14:35)');
+    await expect(status).toContainText('Codex limits remaining (reset at, UTC): weekly 97% (2028-11-21 08:14:35) / monthly 99% (2028-12-17 17:03:39)');
     assert.equal(await status.locator('.remote-status-dot').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(67, 137, 231)');
     if (process.env.REMOTE_STATUS_SCREENSHOTS) await page.screenshot({ path: path.join(root, 'remote-status-desktop.png'), fullPage: true });
     data = { reachable: true, agent: 'claude', limits: [

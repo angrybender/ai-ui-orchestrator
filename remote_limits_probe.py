@@ -46,12 +46,13 @@ def codex_limits(executable):
         process.stdin.write(b'{"method":"initialized","params":{}}\n')
         result = request(2, 'account/rateLimits/read', {})
         limits = result.get('rateLimits') or {}
-        # Only the weekly subscription window is displayed for Codex.
+        windows = {}
         for key in ('secondary', 'primary'):
             window = limits.get(key) or {}
-            if window.get('windowDurationMins') == 10080:
-                return {'weekly': {'used_percent': window.get('usedPercent'), 'resets_at': window.get('resetsAt')}}
-        return {}
+            name = {10080: 'weekly', 43200: 'monthly'}.get(window.get('windowDurationMins'))
+            if name and name not in windows:
+                windows[name] = {'used_percent': window.get('usedPercent'), 'resets_at': window.get('resetsAt')}
+        return windows
     finally:
         process.stdin.close()
         try:
