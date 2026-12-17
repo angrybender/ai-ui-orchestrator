@@ -17,12 +17,17 @@ from pathlib import Path
 mode = sys.argv[1]
 lock = threading.Lock()
 count = 0
+prompt_id = None
 threads = []
 def emit(value):
     with lock: print(json.dumps(dict(jsonrpc='2.0', **value)), flush=True)
 def update(kind, sid='local-session', **fields):
     emit({'method':'session/update','params':{'sessionId':sid,'update':dict(sessionUpdate=kind,**fields)}})
 def text(value): update('agent_message_chunk',content={'type':'text','text':value})
+def reconnect_warning(revision):
+    update('session_info_update',_meta={'jetbrains':{'air':{'version':1,'sessionFailure':{
+        'id':'reconnect','revision':revision,'category':'connection','severity':'warning',
+        'title':'Reconnecting... '+str(revision)+'/5','actions':[]}}}})
 def background(task, gate, child=False):
     sid = 'child' if child else 'local-session'
     if child: update('subagent_spawned',subagentSessionId=sid,name='child',task='work',capabilities={})
@@ -68,9 +73,16 @@ try:
         count+=1
         if count==1:
             Path('prompt.ready').touch()
+            if mode=='reconnect-timeout':
+                prompt_id=r['id']
+                reconnect_warning(1)
+                continue
+            if mode=='reconnect-recovery':
+                reconnect_warning(1)
+                reconnect_warning(2)
             if mode=='failed-before-end':
                 Path('release.first').touch()
-            if mode not in ('no-jobs','silent','provider-error'):
+            if mode not in ('no-jobs','silent','provider-error','reconnect-recovery'):
                 background('first','release.first',mode=='child')
             if mode=='failed-server':background('server','release.server')
             if mode=='failed-before-end':
@@ -98,7 +110,10 @@ try:
         if mode=='close-race':background('race','release.race')
         Path('force.closed' if any(t.is_alive() for t in threads) and not Path('first.done').exists() else 'close.allowed').touch()
         result={}
-    elif m=='session/cancel':Path('cancel.received').touch();continue
+    elif m=='session/cancel':
+        Path('cancel.received').write_text(str(time.monotonic()))
+        if mode=='reconnect-timeout':emit({'id':prompt_id,'result':{'stopReason':'cancelled'}})
+        continue
     else:raise RuntimeError('unexpected method '+m)
     emit({'id':r['id'],'result':result})
     if m=='session/close' and mode=='hung-shutdown':time.sleep(60)
@@ -261,6 +276,77 @@ def test_bad_timeout_rejected_before_prompt(air_harness):
     h=air_harness(timeout=True);h.worker.start();h.worker.join(5)
     assert not (h.cwd/'prompt.ready').exists()
     assert 'positive integer' in saved_run()['error']
+
+
+def test_reconnect_warnings_are_visible_and_activity_recovers(air_harness):
+    h=air_harness('reconnect-recovery');h.config['agent.acp_reconnect_timeout']=1
+    h.start();h.worker.join(5)
+    assert not h.worker.is_alive()
+    assert board_store.get_task('CANCEL-1')['status']=='REVIEW',saved_run()['error']
+    messages=board_store.get_chat('CANCEL-1')['messages']
+    assert [(message['role'],message['text']) for message in messages]==[
+        ('system','Warning: Reconnecting... 1/5\n\nWarning: Reconnecting... 2/5'),
+        ('agent','started')]
+    assert 'Warning: Reconnecting... 1/5' in saved_run()['log']
+    assert not (h.cwd/'cancel.received').exists()
+    assert saved_run()['agent_stop_confirmed']==1
+
+
+def test_reconnect_timeout_cancels_and_confirms_cleanup(air_harness):
+    h=air_harness('reconnect-timeout');h.config['agent.acp_reconnect_timeout']=1
+    h.start();h.worker.join(5)
+    assert not h.worker.is_alive()
+    assert board_store.get_task('CANCEL-1')['status']=='WAIT'
+    assert 'ACP reconnect timed out after 1 seconds.' in saved_run()['error']
+    assert saved_run()['stop_reason'] is None
+    assert saved_run()['agent_stop_confirmed']==1
+    assert saved_run()['agent_uncertain']==0
+    assert (h.cwd/'cancel.received').exists()
+    assert (h.cwd/'close.allowed').exists()
+    messages=board_store.get_chat('CANCEL-1')['messages']
+    assert messages[0]['role']=='system'
+    assert messages[0]['text']=='Warning: Reconnecting... 1/5'
+    assert messages[-1]['role']=='agent'
+    assert 'ACP reconnect timed out after 1 seconds.' in messages[-1]['text']
+
+
+@pytest.mark.parametrize('value',[0,-1,1.5,True])
+def test_bad_reconnect_timeout_rejected_before_prompt(air_harness,value):
+    h=air_harness();h.config['agent.acp_reconnect_timeout']=value
+    h.worker.start();h.worker.join(5)
+    assert not (h.cwd/'prompt.ready').exists()
+    assert 'ACP reconnect timeout must be a positive integer.' in saved_run()['error']
+
+
+def test_reconnect_deadline_starts_once_and_resets_on_recovery(monkeypatch):
+    from types import SimpleNamespace
+    clock=[100.0]
+    monkeypatch.setattr(agent_background_air.time,'monotonic',lambda:clock[0])
+    owner=SimpleNamespace(session_id='session',session_closed=False,boundary=lambda:None)
+    air=agent_background_air.AirBackground(owner,1,1)
+    def warning(category='connection'):
+        return {'method':'session/update','params':{'sessionId':'session','update':{
+            'sessionUpdate':'session_info_update','_meta':{'jetbrains':{'air':{'sessionFailure':{
+                'category':category,'severity':'warning','title':'Reconnecting'}}}}}}}
+    air.observe(warning())
+    clock[0]=100.5
+    air.observe(warning())
+    clock[0]=100.9
+    assert air.reconnect_error() is None
+    clock[0]=101.0
+    assert air.reconnect_error()=='ACP reconnect timed out after 1 seconds.'
+    air.observe({'method':'session/update','params':{'sessionId':'session','update':{
+        'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'recovered'}}}})
+    assert air.reconnect_error() is None
+    clock[0]=102.0
+    assert air.reconnect_error() is None
+    air.observe(warning('unknown'))
+    clock[0]=103.0
+    assert air.reconnect_error() is None
+    air.observe(warning())
+    air.result({'stopReason':'end_turn'})
+    clock[0]=104.0
+    assert air.reconnect_error() is None
 
 
 def test_no_jobs_still_waits_configured_quiet_period(air_harness):

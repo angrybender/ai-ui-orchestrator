@@ -150,7 +150,7 @@ class Harness:
         self.config = {'remote_server.host': 'fixture.invalid', 'remote_server.username': 'fixture',
                        'remote_server.password': 'fixture-secret', 'remote_server.ssh_key': '',
                        'tasks.base_dir': str(directory), 'agent.shell': shlex.join([sys.executable, '-u', str(script), mode]),
-                       'agent.agent_timeout': 120}
+                       'agent.agent_timeout': 120, 'agent.acp_reconnect_timeout': 300}
         self.ssh = LocalSSH()
         monkeypatch.setattr(agent_remote.paramiko, 'SSHClient', lambda: self.ssh)
         monkeypatch.setattr(agent_remote, '_open_raw_log', lambda _: io.BytesIO())

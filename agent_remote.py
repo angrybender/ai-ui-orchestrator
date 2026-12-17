@@ -184,7 +184,7 @@ class _Diagnostics:
             return "\n".join(self.safe("".join(parts)) for parts in self.parts.values() if parts)
 
 
-def _event(message, diagnostics, on_message=None, raw_log=None):
+def _event(message, diagnostics, on_message=None, raw_log=None, on_warning=None):
     if raw_log is not None:
         _raw_log(raw_log, b"IN ", json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
     params = message.get("params")
@@ -206,6 +206,18 @@ def _event(message, diagnostics, on_message=None, raw_log=None):
                     diagnostics.message_parts.append(content["text"])
                     accumulated = "".join(diagnostics.message_parts)
                 on_message(diagnostics.safe(accumulated))
+    elif kind == "session_info_update":
+        meta = update.get("_meta", {})
+        jetbrains = meta.get("jetbrains", {}) if isinstance(meta, dict) else {}
+        air = jetbrains.get("air", {}) if isinstance(jetbrains, dict) else {}
+        failure = air.get("sessionFailure") if isinstance(air, dict) else None
+        if isinstance(failure, dict) and failure.get("severity") == "warning":
+            title = failure.get("title")
+            if isinstance(title, str) and title.strip():
+                warning = diagnostics.safe(f"Warning: {title.strip()}")
+                diagnostics.append("acp", warning + "\n")
+                if on_warning is not None:
+                    on_warning(warning)
     elif kind == "plan":
         for entry in update.get("entries", []):
             if isinstance(entry, dict) and isinstance(entry.get("content"), str):
@@ -231,7 +243,7 @@ def _unique_object(pairs):
     return result
 
 
-def _request(stdin, stdout, request_id, method, params, diagnostics, cancelled, on_message=None, raw_log=None, sender=None):
+def _request(stdin, stdout, request_id, method, params, diagnostics, cancelled, on_message=None, raw_log=None, sender=None, on_warning=None):
     def send(message):
         if sender is not None:
             return sender(message)
@@ -274,9 +286,11 @@ def _request(stdin, stdout, request_id, method, params, diagnostics, cancelled, 
                 send({"jsonrpc": "2.0", "id": message["id"],
                       "error": {"code": -32601, "message": "Method not supported"}})
             elif message["method"] == "session/update":
-                callback = (None if isinstance(stdout, BackgroundACP) and stdout.air
-                            and message.get("params", {}).get("sessionId") != stdout.session_id else on_message)
-                _event(message, diagnostics, callback, raw_log)
+                current_session = (not isinstance(stdout, BackgroundACP) or not stdout.air
+                                   or message.get("params", {}).get("sessionId") == stdout.session_id)
+                callback = on_message if current_session else None
+                _event(message, diagnostics, callback, raw_log,
+                       on_warning if current_session else None)
             continue
         if type(message.get("id")) is not int or message["id"] != request_id:
             raise ValueError
@@ -296,7 +310,8 @@ def _close(resource):
 
 def run_remote(task: dict, attachments: list[tuple[Path, str]], config: dict,
                on_session: Callable[[str], None], on_log: Callable[[str], None],
-               on_started: Callable[[], None], on_message: Callable[[str], None] | None = None) -> dict:
+               on_started: Callable[[], None], on_message: Callable[[str], None] | None = None,
+               on_warning: Callable[[str], None] | None = None) -> dict:
     """Return sessionId/stopReason or raise RemoteAgentError with a safe message.
 
     Callbacks persist state in the caller; on_session/on_started run in the ACP
@@ -325,6 +340,7 @@ def run_remote(task: dict, attachments: list[tuple[Path, str]], config: dict,
     control = None
     cancel_thread = None
     user_cancelled = False
+    reconnect_cancelled = False
     uncertain = False
     background = None
     graceful = False
@@ -441,9 +457,11 @@ def run_remote(task: dict, attachments: list[tuple[Path, str]], config: dict,
                             control.send({'jsonrpc': '2.0', 'id': message['id'],
                                           'error': {'code': -32601, 'message': 'Method not supported'}})
                         elif method == 'session/update':
-                            callback = (None if background.air and message.get('params', {}).get('sessionId')
-                                        != background.session_id else on_message)
-                            _event(message, diagnostics, callback, raw_log)
+                            current_session = (not background.air or message.get('params', {}).get('sessionId')
+                                               == background.session_id)
+                            callback = on_message if current_session else None
+                            _event(message, diagnostics, callback, raw_log,
+                                   on_warning if current_session else None)
 
                     background = BackgroundACP(stdout, cancelled, control.requested, decode, dispatch,
                                                lambda line: _raw_log(raw_log, b'IN ', line), boundary)
@@ -456,11 +474,13 @@ def run_remote(task: dict, attachments: list[tuple[Path, str]], config: dict,
                     "protocolVersion": 1, "clientCapabilities": (BackgroundACP.client_capabilities() if wait_background else {}),
                     "clientInfo": {"name": "task-orchestrator", "version": "1.0.0"},
                     **({'_meta': BackgroundACP.initialize_meta()} if wait_background else {})},
-                    diagnostics, cancelled, on_message, raw_log, control.send)
+                    diagnostics, cancelled, on_message, raw_log, control.send, on_warning)
                 if type(initialized.get("protocolVersion")) is not int or initialized["protocolVersion"] != 1:
                     raise ValueError
                 if background:
-                    background.validate_support(initialized, config.get('agent.acp_background_quiet_timeout', 60))
+                    background.validate_support(
+                        initialized, config.get('agent.acp_background_quiet_timeout', 60),
+                        config.get('agent.acp_reconnect_timeout', 300))
                 stage = "session/load" if task.get("session_id") else "session/new"
                 request_id = 2
                 session_id = None
@@ -488,7 +508,7 @@ def run_remote(task: dict, attachments: list[tuple[Path, str]], config: dict,
                     if background:
                         background.begin_session(None)
                     stage = "session/new"
-                    session = rpc(stdin, stdout, request_id, "session/new", {"cwd": cwd, "mcpServers": []}, diagnostics, cancelled, on_message, raw_log, control.send)
+                    session = rpc(stdin, stdout, request_id, "session/new", {"cwd": cwd, "mcpServers": []}, diagnostics, cancelled, on_message, raw_log, control.send, on_warning)
                     session_id = session.get("sessionId")
                     # A parsed JSON field is complete, unlike ACP/stderr chunks.
                     if not isinstance(session_id, str) or not session_id.strip() or diagnostics.safe(session_id, partial_suffix=False) != session_id:
@@ -503,7 +523,7 @@ def run_remote(task: dict, attachments: list[tuple[Path, str]], config: dict,
                     background.end_replay()
                 stage = "session/prompt"
                 result = rpc(stdin, stdout, request_id + 1, "session/prompt", {
-                    "sessionId": session_id, "prompt": [{"type": "text", "text": session_prompt}]}, diagnostics, cancelled, on_message, raw_log, control.send)
+                    "sessionId": session_id, "prompt": [{"type": "text", "text": session_prompt}]}, diagnostics, cancelled, on_message, raw_log, control.send, on_warning)
                 if background:
                     background.check()
                 reason = result.get("stopReason")
@@ -525,7 +545,7 @@ def run_remote(task: dict, attachments: list[tuple[Path, str]], config: dict,
                         number = next_id
                         next_id += 1
                         return rpc(stdin, stdout, number, method, params, diagnostics,
-                                   cancelled, on_message, raw_log, control.send)
+                                   cancelled, on_message, raw_log, control.send, on_warning)
 
                     diagnostics.append('acp', '\nWaiting for ACP background tasks.\n')
                     background.wait(background_request, ACPError,
@@ -568,37 +588,51 @@ def run_remote(task: dict, attachments: list[tuple[Path, str]], config: dict,
         started = time.monotonic()
         worker.start()
         cancel_deadline = None
+
+        def begin_cancel():
+            nonlocal cancel_deadline, cancel_thread
+            control.requested.set()
+            cancel_deadline = time.monotonic() + CANCEL_TIMEOUT
+
+            def cancel_session():
+                try:
+                    control.request_cancel()
+                except Exception:
+                    diagnostics.append('exception', 'Unable to send ACP session/cancel.')
+
+            cancel_thread = threading.Thread(target=cancel_session, daemon=True)
+            cancel_thread.start()
+
         while True:
-            if cycle and not user_cancelled and not cycle.active():
+            if cycle and not user_cancelled and not reconnect_cancelled and not cycle.active():
                 user_cancelled = True
-                control.requested.set()
-                cancel_deadline = time.monotonic() + CANCEL_TIMEOUT
                 cycle.cancelling()
-
-                def cancel_session():
-                    try:
-                        control.request_cancel()
-                    except Exception:
-                        diagnostics.append('exception', 'Unable to send ACP session/cancel.')
-
-                cancel_thread = threading.Thread(target=cancel_session, daemon=True)
-                cancel_thread.start()
+                begin_cancel()
             if finished.is_set():
                 break
-            if user_cancelled:
+            if user_cancelled or reconnect_cancelled:
                 if (control.cancel_sent.is_set() and not control.prompt_sent) or time.monotonic() >= cancel_deadline:
                     break
-            elif background is not None and background.deadline_error(grace=5):
-                error = outcome.get('error') or background.deadline_error()
-                break
-            elif time.monotonic() - started >= timeout:
-                error = "Remote agent timed out."
-                break
-            deadline = cancel_deadline if user_cancelled else started + timeout
+            else:
+                reconnect_error = background.reconnect_error() if background is not None else None
+                if reconnect_error:
+                    error = reconnect_error
+                    reconnect_cancelled = True
+                    begin_cancel()
+                    continue
+                if background is not None and background.deadline_error(grace=5):
+                    error = outcome.get('error') or background.deadline_error()
+                    break
+                if time.monotonic() - started >= timeout:
+                    error = "Remote agent timed out."
+                    break
+            deadline = cancel_deadline if user_cancelled or reconnect_cancelled else started + timeout
             finished.wait(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
         if user_cancelled:
             error = 'Remote agent cancelled.'
             outcome['stop_reason'] = 'cancelled'
+        elif reconnect_cancelled:
+            outcome.pop('stop_reason', None)
         elif not error and (outcome.get("failed") or not outcome):
             error = diagnostics.safe(outcome.get("error") or "Remote agent execution failed.")
     except InitError:

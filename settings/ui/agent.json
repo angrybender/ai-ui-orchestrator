@@ -29,6 +29,14 @@
           "description": "ACP background quiet timeout, in seconds. Applies when waiting for background tasks.",
           "required": true,
           "default": 60
+        },
+        {
+          "id": "acp_reconnect_timeout",
+          "type": "integer",
+          "title": "ACP reconnect timeout (seconds)",
+          "description": "Maximum time from the first ACP reconnect warning until recovery or a terminal response.",
+          "required": true,
+          "default": 300
         }
       ]
     },

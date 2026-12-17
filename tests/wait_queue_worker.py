@@ -73,7 +73,7 @@ def main() -> int:
     agent_worker.settings_store.USER_SETTINGS_DIR = args.database.parent / 'settings'
     configure_launcher()
 
-    def transport(task, attachments, config, on_session, on_log, on_started, on_message):
+    def transport(task, attachments, config, on_session, on_log, on_started, on_message, on_warning):
         on_started()
         on_session('test-session-' + task['task_id'])
         mode = task['description']
