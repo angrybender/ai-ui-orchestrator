@@ -57,7 +57,7 @@ const path = require('node:path');
       for (const [id, destination] of [['done-task', 'DONE']]) {
         await open('REVIEW', standalone);
         if (process.env.REVIEW_TEST_SCREENSHOT && !standalone && destination === 'DONE') await page.screenshot({ path: process.env.REVIEW_TEST_SCREENSHOT });
-        await page.locator('#task-status').selectOption('BACKLOG');
+        assert.equal(await page.locator('#task-status').getAttribute('data-value'), 'REVIEW');
         await page.locator('#task-title').fill('Unsaved title');
         await page.locator(`#${id}`).click();
         await page.waitForFunction(() => document.querySelector('#task-form').dataset.spinnerActive === 'true');
@@ -70,7 +70,7 @@ const path = require('node:path');
         await pending.fulfill({ json: { tasks: [task] } });
         await page.waitForFunction(() => !document.querySelector('#task-form').dataset.spinnerActive);
         if (standalone) {
-          assert.equal(await page.locator('#task-status').inputValue(), destination);
+          assert.equal(await page.locator('#task-status').getAttribute('data-value'), destination);
           assert.equal(await page.locator('#reopen-task').count(), 0);
           assert.equal(await page.locator('#done-task').isVisible(), false);
           assert.equal(await page.locator('#archive-task').isVisible(), destination === 'DONE');

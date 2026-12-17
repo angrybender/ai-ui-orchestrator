@@ -39,8 +39,8 @@ const path = require('node:path');
         assert.equal(await button.isVisible(), ['WAIT', 'DONE'].includes(task.status), `${task.status}, standalone=${standalone}`);
         if (['WAIT', 'DONE'].includes(task.status)) {
           assert.equal(await button.isEnabled(), true);
-          await page.locator('#task-status').selectOption('ARCHIVE');
-          assert.equal(await button.isVisible(), true, 'Unsaved dropdown does not hide archive');
+          assert.equal(await page.locator('#task-status').getAttribute('data-value'), task.status);
+          assert.equal(await button.isVisible(), true, 'Status buttons retain the separate archive action');
           for (const width of [320, 721, 1280]) {
             await page.setViewportSize({ width, height: 1000 });
             assert.equal(await page.locator('.task-dialog').evaluate(node => node.scrollWidth <= node.clientWidth), true);
