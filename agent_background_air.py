@@ -47,11 +47,14 @@ def close_confirmed(result):
 
 
 class AirBackground:
-    def __init__(self, owner, quiet_timeout):
+    def __init__(self, owner, quiet_timeout, reconnect_timeout=300):
         if type(quiet_timeout) is not int or quiet_timeout < 1:
             raise ValueError('ACP background quiet timeout must be a positive integer.')
+        if type(reconnect_timeout) is not int or reconnect_timeout < 1:
+            raise ValueError('ACP reconnect timeout must be a positive integer.')
         self.owner = owner
         self.quiet_timeout = quiet_timeout
+        self.reconnect_timeout = reconnect_timeout
         self.reset()
 
     def reset(self):
@@ -70,6 +73,7 @@ class AirBackground:
         self.cleaning = False
         self.failure = None
         self.between_turns = False
+        self.reconnect_since = None
 
     def restored(self):
         self.replaying = False
@@ -77,6 +81,12 @@ class AirBackground:
         # still require a result-processing turn.
         self.work_version = int(self.pending())
         self.last_activity = time.monotonic()
+
+    def reconnect_error(self):
+        if (not self.cleaning and not self.replaying and self.reconnect_since is not None
+                and time.monotonic() - self.reconnect_since >= self.reconnect_timeout):
+            return f'ACP reconnect timed out after {self.reconnect_timeout} seconds.'
+        return None
 
     def pending(self):
         return (any(state in ('running', 'paused') for state in self.tasks.values())
@@ -104,14 +114,19 @@ class AirBackground:
     def result(self, result):
         if self.cleaning or self.replaying:
             return
-        if 'stopReason' in result:
-            self.between_turns = True
         failure = air_meta(result).get('sessionFailure')
         if failure is not None:
             if not isinstance(failure, dict) or failure.get('severity') not in ('warning', 'error'):
                 self.fail('Invalid ACP AIR session failure.')
             elif failure['severity'] == 'error':
+                self.reconnect_since = None
                 self.fail('ACP AIR session reported an error.')
+            elif (failure.get('category') in ('connection', 'service')
+                  and self.reconnect_since is None):
+                self.reconnect_since = time.monotonic()
+        if 'stopReason' in result:
+            self.between_turns = True
+            self.reconnect_since = None
 
     @staticmethod
     def identifier(value):
@@ -214,6 +229,7 @@ class AirBackground:
         if (kind in ('agent_message_chunk', 'agent_thought_chunk', 'tool_call',
                      'tool_call_update', 'plan', 'state_update')
                 or isinstance(kind, str) and kind.startswith(('async_task_', 'subagent_'))):
+            self.reconnect_since = None
             self.last_activity = time.monotonic()
             if self.owner.session_closed:
                 self.fail('ACP activity appeared after session close.')

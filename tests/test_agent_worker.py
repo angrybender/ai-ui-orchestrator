@@ -29,6 +29,7 @@ CONFIG = {
     "agent.continue_session_arg": "--continue",
     "agent.acp_wait_background_tasks": False,
     "agent.acp_background_quiet_timeout": 60,
+    "agent.acp_reconnect_timeout": 300,
     "tasks.init_script_path": "", "tasks.init_script_text": "", "tasks.init_script_timeout": 300,
 }
 
@@ -83,7 +84,7 @@ def _concurrent_worker(database, files, barrier, release, sessions, results, out
     agent_worker.settings_store.USER_SETTINGS_DIR = Path(database).parent / "settings"
     agent_worker.Config.get = staticmethod(CONFIG.__getitem__)
 
-    def transport(task, attachments, config, on_session, on_log, on_started, on_message):
+    def transport(task, attachments, config, on_session, on_log, on_started, on_message, on_warning):
         on_started()
         on_session("session-one")
         on_log("План: выполнить задачу\n")
@@ -347,7 +348,7 @@ def test_worker_passes_full_config_context_and_persists_callbacks(worker, monkey
 
     monkeypatch.setattr(worker.Config, "get", staticmethod(get_config))
 
-    def transport(task, attachments, config, on_session, on_log, on_started, on_message):
+    def transport(task, attachments, config, on_session, on_log, on_started, on_message, on_warning):
         assert task["task_id"] == "PRJ-12"
         assert task["title"] == "Task title"
         assert task["description"] == content.strip()
@@ -365,7 +366,10 @@ def test_worker_passes_full_config_context_and_persists_callbacks(worker, monkey
         on_log("first\n")
         on_log("second\n")
         on_message("streamed")
+        on_warning("Warning: Reconnecting")
         assert _runs()[0]["log"] == "first\nsecond\n"
+        assert [(message['role'], message['text']) for message in board_store.get_chat('PRJ-12')['messages']] == [
+            ('agent', 'streamed'), ('system', 'Warning: Reconnecting')]
         return {"stopReason": "end_turn"}
 
     monkeypatch.setattr(worker, "run_remote", transport)

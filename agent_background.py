@@ -50,7 +50,7 @@ class BackgroundACP:
     def client_capabilities():
         return {'_meta': {CAPABILITY: 1, 'jetbrains': {'air': {'version': 1, 'capabilities': CAPABILITIES[:]}}}}
 
-    def validate_support(self, result, quiet_timeout=60):
+    def validate_support(self, result, quiet_timeout=60, reconnect_timeout=300):
         meta = result.get('_meta')
         support = meta.get(HEARTBEAT_KEY) if isinstance(meta, dict) else None
         if (isinstance(support, dict) and type(support.get('v')) is int
@@ -58,8 +58,8 @@ class BackgroundACP:
                 and all(category in support['categories'] for category in CATEGORIES)):
             return
         if supported(result):
-            self.air = (ClaudeBackground(self, quiet_timeout) if claude_supported(result)
-                        else AirBackground(self, quiet_timeout))
+            self.air = (ClaudeBackground(self, quiet_timeout, reconnect_timeout) if claude_supported(result)
+                        else AirBackground(self, quiet_timeout, reconnect_timeout))
             return
         raise ValueError('ACP wait background tasks requires Qwen active-work support or ACP AIR async-task support.')
 
@@ -89,6 +89,9 @@ class BackgroundACP:
             return 'session/close', {'sessionId': self.session_id}
         return 'qwen/control/session/close', {
             'sessionId': self.session_id, 'requireFlush': True, 'drainTimeoutMs': 5000}
+
+    def reconnect_error(self):
+        return self.air.reconnect_error() if self.air else None
 
     def deadline_error(self, *, grace=0):
         if not self.air:

@@ -46,6 +46,7 @@ def normalize(raw, agent):
     if not isinstance(raw, dict):
         return windows
     names = {
+        'codex': ('weekly', 'monthly'),
         'claude': ('weekly', '5-hours'),
         'kimi': ('weekly', '5-hours', 'month-total', 'month-code'),
     }.get(agent, ('weekly',))

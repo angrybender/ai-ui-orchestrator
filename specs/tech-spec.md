@@ -108,6 +108,12 @@ HTML-экспорт истории выполняется на клиенте о
 
 Миграция чата выполняется в транзакции с блокировкой записи, сохраняет ID/текст/роль/run_id/существующие даты, переносит прежние записи в ход 0 и сохраняет индекс порядка и внешний ключ. Повторная инициализация не меняет историю. Отдельный счётчик в agent_runs также добавляется старой БД с default 0. Требования интерфейса — [task-chat.md](task-chat.md); проверки — tests/test_agent_chat_turns.py, существующие AIR/wrapper-регрессии и tests/agent_chat_turns.js.
 
+### Предупреждения и reconnect AIR
+
+`agent_remote.py` извлекает `sessionFailure.title` из AIR `session_info_update`, санитизирует и передаёт отдельный callback `agent_store.warning`. Предупреждения сохраняются в system-сообщении текущего `message_turn` и в обработанном журнале; replay и дочерние сессии не вызывают callback основного чата. Схема БД и формат GET chat не меняются.
+
+`agent.acp_reconnect_timeout` (default `300`) входит в снимок `agent_worker.CONFIG_KEYS`. `AirBackground` хранит начало активного reconnect, не продлевает его повторными warning и сбрасывает после реальной активности либо `stopReason`. Основной цикл `agent_remote` по истечении отправляет `session/cancel`, сохраняет ошибку reconnect, выполняет существующие cleanup/stop_group и не присваивает запуску ручной `stop_reason=cancelled`. Регрессии — `tests/test_agent_background_air.py`; настройка и responsive UI — `tests/agent_background_ui.js`; живой чат и очистка — `tests/agent_reconnect_ui.js`.
+
 ### Граница сброса ACP-сессии
 
 `task_session.py` отдельно реализует доступность и идемпотентный сброс контекста; `controllers/board.py` публикует POST clear-context. `board_tasks.acp_reset_after_run` — INTEGER NOT NULL DEFAULT 0, приватная колонка с миграцией существующих БД. Сброс под блокировкой BEGIN IMMEDIATE фиксирует максимальный rowid запусков задачи и добавляет системное сообщение. `agent_store.claim` выбирает последний session_id по rowid и исключает ID до/на границе. Признак `has_session_context` сохраняет legacy reuse и пропуск Init без возобновления старой беседы. Исторические session_id не очищаются; ошибка до создания новой сессии сохраняет границу.
@@ -118,4 +124,4 @@ GET chat дополнительно возвращает `can_clear_context`; о
 
 ### Статус удалённой подписки
 
-`controllers/remote_status.py` обслуживает GET `/api/agent/status`; отдельные `remote_limits.py` и `remote_limits_probe.py` отвечают за минутный кэш, SSH и чтение метаданных на удалённой машине. Проверка не создаёт задачи или модельные сессии. Требуется удалённый Python 3. Ресурсы SSH и собственный процесс Codex закрываются при успехе и ошибке; секреты провайдера не передаются приложению. Обычные `static/js/remote-status.js` и `static/css/remote-status.css` подключены только на Board. Подробности, таймауты и ограничения — [status-line-draft.md](status-line.md).
+`controllers/remote_status.py` обслуживает GET `/api/agent/status`; отдельные `remote_limits.py` и `remote_limits_probe.py` отвечают за минутный кэш, SSH и чтение метаданных на удалённой машине. Для Codex нормализуются доступные окна `weekly` (10080 минут) и `monthly` (43200 минут). Проверка не создаёт задачи или модельные сессии. Требуется удалённый Python 3. Ресурсы SSH и собственный процесс Codex закрываются при успехе и ошибке; секреты провайдера не передаются приложению. Обычные `static/js/remote-status.js` и `static/css/remote-status.css` подключены только на Board. Подробности, таймауты и ограничения — [status-line-draft.md](status-line.md).

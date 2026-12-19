@@ -314,6 +314,25 @@ def message(run_id: str, text: str) -> None:
             )
 
 
+def warning(run_id: str, text: str) -> None:
+    """Append ACP warnings to the current prompt's plain-text system message."""
+    if not isinstance(text, str) or not text.strip():
+        return
+    with closing(board_store.connect()) as connection, connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute(f'SELECT task_pk, message_turn FROM agent_runs WHERE id = ? AND {ACTIVE} AND EXISTS (SELECT 1 FROM board_tasks WHERE id = task_pk AND active_run_id = agent_runs.id)', (run_id,)).fetchone()
+        if row is None or row['task_pk'] is None:
+            return
+        updated_at = "strftime('%Y-%m-%d %H:%M', 'now', 'localtime')"
+        connection.execute(
+            f"INSERT INTO task_chat_messages(task_pk, role, text, run_id, updated_at, message_turn) VALUES (?, 'system', ?, ?, {updated_at}, ?) "
+            "ON CONFLICT(task_pk, run_id, role, message_turn) DO UPDATE SET "
+            "text = task_chat_messages.text || char(10) || char(10) || excluded.text, "
+            "updated_at = excluded.updated_at",
+            (row['task_pk'], text, run_id, row['message_turn']),
+        )
+
+
 def started(run_id: str) -> None:
     with closing(board_store.connect()) as connection, connection:
         connection.execute(f"UPDATE agent_runs SET state = 'RUNNING', started_at = ? WHERE id = ? AND {ACTIVE}", (time.time(), run_id))
